@@ -207,6 +207,11 @@ TOOLS: List[Dict[str, Any]] = [
                 "budget": {"type": "integer", "default": 8},
                 "max_tokens": {"type": "integer"},
                 "semantic": {"type": "boolean", "default": False, "description": "启用语义嵌入"},
+                "prefix_stable": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "稳定前缀模式：坍缩时只从尾部裁剪，保留原始开头，避免重排打破前缀缓存",
+                },
                 "task_id": {"type": "string", "description": "可选；长任务桥接，硬性约束自动 pinned"},
                 "root": {"type": "string", "default": ".jepa-ctx"},
             },
@@ -235,6 +240,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "budget": {"type": "integer", "default": 8},
                 "max_tokens": {"type": "integer"},
                 "semantic": {"type": "boolean", "default": False},
+                "prefix_stable": {"type": "boolean", "default": False},
                 "task_id": {"type": "string", "description": "可选；长任务桥接，硬性约束自动 pinned"},
                 "root": {"type": "string", "default": ".jepa-ctx"},
             },
@@ -583,6 +589,7 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 budget=int(args.get("budget", 8)),
                 max_tokens=args.get("max_tokens"),
                 semantic=bool(args.get("semantic", False)),
+                prefix_stable=bool(args.get("prefix_stable", False)),
             )
             if args.get("task_id"):
                 ag.bind_long_task(_get_task(args), goal=args.get("goal") or "")
@@ -602,6 +609,7 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                     budget=int(args.get("budget", 8)),
                     max_tokens=args.get("max_tokens"),
                     semantic=bool(args.get("semantic", False)),
+                    prefix_stable=bool(args.get("prefix_stable", False)),
                 )
                 if args.get("task_id"):
                     ag.bind_long_task(_get_task(args), goal=args.get("goal") or "")

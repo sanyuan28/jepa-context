@@ -170,6 +170,8 @@ class AutoGuard:
         auto_aspects: bool = True,
         semantic: bool = False,
         guard: Optional[ContextGuard] = None,
+        prefix_stable: bool = False,
+        stable_head: Optional[int] = None,
     ):
         self.guard = guard or ContextGuard(
             budget=budget,
@@ -178,10 +180,13 @@ class AutoGuard:
             dup_threshold=dup_threshold,
             auto_aspects=auto_aspects,
             semantic=semantic,
+            prefix_stable=prefix_stable,
+            stable_head=stable_head,
         )
         self.budget = budget
         self.max_tokens = max_tokens
         self.semantic = semantic
+        self.prefix_stable = prefix_stable
         # 长任务桥接状态
         self._task = None
         self._bound_goal: str = ""
@@ -294,6 +299,17 @@ class AutoGuard:
             return llm_fn(proj, *args, **kw)
         _wrapped.__name__ = getattr(llm_fn, "__name__", "wrapped_llm")
         _wrapped.__doc__ = getattr(llm_fn, "__doc__", None)
+
+        # 流式透传：底层有 .stream 时，包装后的函数同样可流式消费
+        if hasattr(llm_fn, "stream"):
+            def _wrapped_stream(messages, *args, **kw):
+                goal = kw.pop("goal", None)
+                budget = kw.pop("budget", None)
+                max_tokens = kw.pop("max_tokens", None)
+                proj, _ = self.prepare(
+                    messages, goal=goal, budget=budget, max_tokens=max_tokens)
+                return llm_fn.stream(proj, *args, **kw)
+            _wrapped.stream = _wrapped_stream
         return _wrapped
 
     def stats(self) -> Dict[str, Any]:
@@ -336,6 +352,8 @@ class AgentLoop:
         parse_tool_call: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
         max_steps: int = 10,
         stop_when_no_tool: bool = True,
+        stream: bool = False,
+        on_delta: Optional[Callable[[str], None]] = None,
     ):
         # llm_fn=None 时读 JEPA_LLM_* 环境变量（OpenAI 兼容端点）
         if llm_fn is None:
@@ -351,8 +369,24 @@ class AgentLoop:
         self.parse_tool_call = parse_tool_call or default_parse_tool_call
         self.max_steps = max_steps
         self.stop_when_no_tool = stop_when_no_tool
+        # 流式：llm_fn 暴露 .stream 时逐块消费，on_delta 收到每个文本增量
+        self.stream = stream
+        self.on_delta = on_delta
         self.trace: List[LoopStep] = []
         self.messages: List[Dict[str, str]] = []
+
+    def _call_llm(self, proj: List[Dict[str, str]]) -> Tuple[str, bool]:
+        """调用模型；返回 (完整回复, 是否走了流式)。"""
+        if self.stream and hasattr(self.llm_fn, "stream"):
+            chunks: List[str] = []
+            for piece in self.llm_fn.stream(proj):
+                if not piece:
+                    continue
+                chunks.append(piece)
+                if self.on_delta is not None:
+                    self.on_delta(piece)
+            return "".join(chunks), True
+        return self.llm_fn(proj), False
 
     def parse_tool_calls(self, text: str) -> List[Dict[str, Any]]:
         """解析 LLM 回复中的工具调用；返回列表（0/1/N 条）。
@@ -388,12 +422,14 @@ class AgentLoop:
         steps = max_steps or self.max_steps
         final_response = ""
         stopped = "max_steps"
+        streamed = False
 
         for step in range(steps):
             toks = estimate_items_tokens([m["content"] for m in self.messages])
             proj, report = self.autoguard.prepare(
                 self.messages, goal=goal)
-            response = self.llm_fn(proj)
+            response, used_stream = self._call_llm(proj)
+            streamed = streamed or used_stream
             final_response = response
             # 追加到真实轨迹（保留 LLM 原始回复）
             self.messages.append({"role": "assistant", "content": response})
@@ -444,4 +480,5 @@ class AgentLoop:
             "interventions": sum(1 for s in self.trace if s.intervened),
             "final_response": final_response,
             "stopped": stopped,
+            "streamed": streamed,
         }

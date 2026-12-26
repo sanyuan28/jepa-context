@@ -313,6 +313,71 @@ decide → protect：先保护（从折叠范围剔除）再压
 
 压缩代理侧的接入见 `integrations/context-proxy/`：一套自有的旁路协议（`jepa_audit` / `jepa_fold` 两个工具，`/audit` `/plan` `/verify` 三个端点），三协议 schema 齐备，drop-in 执行器只依赖宿主的「会话 → 可见块」形状；协议层 34 项 Node 断言打真实服务通过。
 
+## 流式与稳定前缀（v0.10）
+
+接入真实 Agent 时两处硬摩擦：**首 token 延迟**与**前缀缓存被打断**。这一版各补一处。
+
+### 1. SSE 流式通道
+
+`OpenAICompatLLM.stream(messages)` 逐块产出文本增量，与非流式共用同一套消息准备与
+tool_calls 归一：
+
+```python
+from jepa_ctx import OpenAICompatLLM
+
+llm = OpenAICompatLLM(base_url="https://api.deepseek.com/v1", api_key="...", model="deepseek-chat")
+for piece in llm.stream([{"role": "user", "content": "写一段"}]):
+    print(piece, end="", flush=True)      # 逐字到达
+```
+
+- 请求体带 `stream: true`，`Accept: text/event-stream`
+- **首块到达前**失败可重试；**已经开始输出**后再失败直接抛 `LLMError`（不重放，避免重复内容），
+  错误原文在 `llm.last_error`
+- 服务端只给 `tool_calls` 不给 `content` 时，流结束后把增量拼好的 arguments 归一成
+  `{"tool": ..., "args": {...}}` 文本块，`AgentLoop` 照旧解析执行
+- `JEPA_LLM_STREAM=1` 或 `OpenAICompatLLM(stream=True)` 让 `__call__` 也走流式通道
+
+`AgentLoop` 直接支持流式，边生成边消费：
+
+```python
+loop = AgentLoop(llm_fn=llm, autoguard=AutoGuard(budget=8),
+                 stream=True, on_delta=lambda s: print(s, end="", flush=True))
+out = loop.run(messages, goal="编写年度总结")
+print(out["streamed"])       # True
+```
+
+`AutoGuard.wrap(llm)` 包装后的函数同样带 `.stream`，守卫照旧在每轮调用前生效。
+
+### 2. 稳定前缀：只压尾部，不动头部
+
+坍缩干预原本会按相关性重排整段上下文——几何上更健康，但每轮请求的前缀都变了，
+**前缀缓存全部失效**，长会话要重算 prompt。
+
+`prefix_stable=True` 改成「头部原样保留、只压尾部」：
+
+```python
+ag = AutoGuard(budget=4, prefix_stable=True)      # 也可 stable_head=3 显式指定
+proj, report = ag.prepare(messages)
+report.prefix_kept        # 投影开头与原始 messages 逐字节一致的条数
+```
+
+- 切点 `cut`：显式 `stable_head`，或自动取「开头累计 token ≤ 总量 40%」且「≤ 预算一半」
+  （给相关性选择留尾部名额，避免投影退化成只剩头部）
+- 投影 = `messages[:cut]` 原样 + `cut` 之后按选择优先级取出的条目（还原原始顺序）
+- 于是下一轮请求的前缀至少前 `cut` 条命中缓存；未开启时 `prefix_kept` 恒为 0
+
+同一份坍缩上下文（13 条，397 token）实测：
+
+| 模式 | 投影 | prefix_kept | token |
+|---|---|---|---|
+| 默认 | 4 条（全按相关性挑） | 0 | 397 → 94 |
+| `prefix_stable` | system + 1 条头部 + 2 条相关尾部 | 2 | 397 → 94 |
+
+投影内容不同但压缩率相同，差别在于**头部是否还能命中前缀缓存**。
+
+CLI：`jepa-ctx agent --prefix-stable --messages msgs.json`；MCP：`jepa_context_guard` /
+`jepa_context_agent` 的 `prefix_stable` 参数。
+
 ## 与 WorkBuddy 内置上下文管理的关系
 
 WorkBuddy 自带的是**容量/持久化**视角：右下角灰圈按 token 显示上下文用量明细（系统提示词 / 工具与子智能体 / 对话消息 / 连接器与技能）、`/compact` 模型摘要、Max 模式不压缩、三层记忆（云端画像 + 用户级 MEMORY.md + 工作空间日志）。jepa-context 补的是**信息几何**视角：不数 token，而是判断当前上下文还能不能覆盖任务需求。
@@ -426,7 +491,7 @@ WorkBuddy 自带的是**容量/持久化**视角：右下角灰圈按 token 显�
 python -m unittest discover -s tests -v
 ```
 
-190 项测试：核心库 7 + MCP 11 + WorkBuddy 适配与 token 9 + 迭代 4 十项 + 迭代 5 十二项 + 迭代 6 十八项 + 迭代 7 十四项 + 迭代 8 十二项 + 迭代 9 十项 + 迭代 10 六项 + 迭代 11 五项 + 迭代 12 六项 + 迭代 13 五项 + 迭代 14 八项 + 迭代 15 二十四项（审计服务判定/回滚定位/HTTP 契约/并发/枚举量词清洗/CLI）+ 迭代 16 三十三项（压前留一测试/风险分级/收益代价/四种裁决/HTTP /plan /verify/MCP/CLI）。覆盖要求拆点枚举/数值/分句、罚则过滤、逐点举证与聚合、审阅逐点建议、detailed 开关、LLM 适配器请求格式/重试/env 解析/原生工具调用、AgentLoop 端到端直驱与批量执行、AutoGuard 健康放行/坍缩干预/无损投影/长任务桥接、知识库缓存失效与文档解析、增量诊断、持久化/检查点、要求台账与覆盖、文档结构与预算、章节打包隔离、可逆摘要、事实归一与冲突、知识库分块检索折叠、审阅闸门、大集合性能与语义缓存、长任务 CLI、MCP 长任务全链路。
+207 项测试：核心库 7 + MCP 11 + WorkBuddy 适配与 token 9 + 迭代 4 十项 + 迭代 5 十二项 + 迭代 6 十八项 + 迭代 7 十四项 + 迭代 8 十二项 + 迭代 9 十项 + 迭代 10 六项 + 迭代 11 五项 + 迭代 12 六项 + 迭代 13 五项 + 迭代 14 八项 + 迭代 15 二十四项（审计服务判定/回滚定位/HTTP 契约/并发/枚举量词清洗/CLI）+ 迭代 16 三十三项（压前留一测试/风险分级/收益代价/四种裁决/HTTP /plan /verify/MCP/CLI）+ 迭代 17 十七项（SSE 流式通道/增量 tool_calls 归一/首块前重试/流中断不重放/AgentLoop 流式与 on_delta/wrap 的 .stream 透传/稳定前缀 prefix_kept/显式 stable_head/跨轮前缀一致/MCP prefix_stable）。覆盖要求拆点枚举/数值/分句、罚则过滤、逐点举证与聚合、审阅逐点建议、detailed 开关、LLM 适配器请求格式/重试/env 解析/原生工具调用、AgentLoop 端到端直驱与批量执行、AutoGuard 健康放行/坍缩干预/无损投影/长任务桥接、知识库缓存失效与文档解析、增量诊断、持久化/检查点、要求台账与覆盖、文档结构与预算、章节打包隔离、可逆摘要、事实归一与冲突、知识库分块检索折叠、审阅闸门、大集合性能与语义缓存、长任务 CLI、MCP 长任务全链路。
 
 ## 实现细节
 

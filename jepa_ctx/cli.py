@@ -92,6 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--goal", default=None)
     a.add_argument("--budget", type=int, default=8)
     a.add_argument("--semantic", action="store_true")
+    a.add_argument("--prefix-stable", action="store_true",
+                   help="稳定前缀模式：坍缩时只从尾部裁剪，保留原始开头（前缀缓存友好）")
     a.add_argument("--task-id", default=None, help="可选长任务桥接：硬性约束自动 pinned")
     a.add_argument("--root", default=".jepa-ctx")
     a.add_argument("--json", action="store_true")
@@ -222,7 +224,8 @@ def main(argv=None) -> int:
         except (ValueError, TypeError):
             print("messages 不是合法 JSON 数组", file=sys.stderr)
             return 1
-        ag = AutoGuard(budget=args.budget, semantic=args.semantic)
+        ag = AutoGuard(budget=args.budget, semantic=args.semantic,
+                       prefix_stable=getattr(args, "prefix_stable", False))
         if args.task_id:
             from .longtask import LongTaskContext
             ag.bind_long_task(LongTaskContext.open(args.task_id, root=args.root),

@@ -35,6 +35,8 @@ class GuardReport:
     tokens_before: int
     tokens_after: int
     goal: str
+    # 稳定前缀模式下，投影开头与原始 messages 逐条一致的长度（前缀缓存可命中）
+    prefix_kept: int = 0
 
     def as_dict(self) -> Dict:
         return asdict(self)
@@ -61,6 +63,8 @@ class ContextGuard:
         dup_threshold: float = 0.92,
         auto_aspects: bool = True,
         semantic: bool = False,
+        prefix_stable: bool = False,
+        stable_head: Optional[int] = None,
     ):
         self.budget = budget
         self.max_tokens = max_tokens
@@ -68,7 +72,41 @@ class ContextGuard:
         self.dup_threshold = dup_threshold
         self.auto_aspects = auto_aspects
         self.semantic = semantic
+        # 稳定前缀：坍缩干预时强制保留原始开头（字节级一致），只压尾部，
+        # 使下一轮请求的前缀缓存仍能命中；stable_head=None 时按 token 占比自动取
+        self.prefix_stable = prefix_stable
+        self.stable_head = stable_head
         self.last_report: Optional[GuardReport] = None
+
+    def _stable_cut(self, msgs: List[Dict[str, str]], eff_budget: Optional[int]) -> int:
+        """稳定前缀的切点：前 cut 条原样保留，cut 之后才允许压缩。
+
+        - stable_head 显式给出时按它取
+        - 否则自动：保留开头累计 token 不超过总量 40% 的那一段，且不超过预算的一半
+          （给相关性选择留出尾部名额，避免投影退化成只剩头部）
+        - 至少 1 条（通常是 system），至多 n-1 条（总要留可压的尾部）
+        """
+        n = len(msgs)
+        if n <= 1:
+            return n
+        auto = self.stable_head is None
+        if self.stable_head is not None:
+            cut = int(self.stable_head)
+        else:
+            total = estimate_items_tokens([m["content"] for m in msgs]) or 1
+            acc = 0
+            cut = 0
+            for m in msgs:
+                acc += estimate_items_tokens([m["content"]])
+                cut += 1
+                if acc >= 0.4 * total:
+                    break
+        cut = max(1, cut)
+        cut = min(cut, n - 1)
+        if eff_budget:
+            half = max(1, int(eff_budget) // 2)
+            cut = min(cut, half if auto else max(1, int(eff_budget)))
+        return max(0, cut)
 
     def prepare(
         self,
@@ -124,13 +162,27 @@ class ContextGuard:
         )
         # 重建 messages：system 在前，其余按原始顺序
         ordered = sorted(res.selected, key=lambda i: i.meta.get("idx", 0))
-        new_msgs = [{"role": i.role, "content": i.text} for i in ordered]
+        prefix_kept = 0
+        if self.prefix_stable:
+            # 稳定前缀：前 cut 条原样保留（与上一轮逐字节一致 → 前缀缓存命中），
+            # 压缩只发生在 cut 之后；尾部按选择优先级取，再还原原始顺序
+            cut = self._stable_cut(msgs, eff_budget)
+            head = [dict(m) for m in msgs[:cut]]
+            priority = [i for i in ordered if int(i.meta.get("idx", 0)) >= cut]
+            if eff_budget:
+                room = max(0, eff_budget - cut)
+                priority = priority[:room]
+            tail = sorted(priority, key=lambda i: int(i.meta.get("idx", 0)))
+            new_msgs = head + [{"role": i.role, "content": i.text} for i in tail]
+            prefix_kept = cut
+        else:
+            new_msgs = [{"role": i.role, "content": i.text} for i in ordered]
         report = GuardReport(
             intervened=True, collapsed=True,
             before=res.before.as_dict(), after=res.after.as_dict(),
             selected_count=len(res.selected), dropped_count=len(res.dropped),
             tokens_before=res.tokens_before, tokens_after=res.tokens_after,
-            goal=goal,
+            goal=goal, prefix_kept=prefix_kept,
         )
         self.last_report = report
         return new_msgs, report
