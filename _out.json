@@ -1,0 +1,91 @@
+{
+  "messages": [
+    {
+      "role": "system",
+      "content": "你是螣蛇，全场景 AI 职场智能体。必须用中文回答。"
+    },
+    {
+      "role": "system",
+      "content": "长期记忆 1：用户偏好简体中文输出。"
+    },
+    {
+      "role": "system",
+      "content": "长期记忆 2：用户偏好简体中文输出。"
+    },
+    {
+      "role": "system",
+      "content": "长期记忆 3：用户是电力行业工程师，关注电能质量治理。"
+    },
+    {
+      "role": "system",
+      "content": "长期记忆 4：用户偏好简体中文输出，回答要简洁。"
+    },
+    {
+      "role": "system",
+      "content": "长期记忆 5：报告必须给出结论与建议两部分。"
+    },
+    {
+      "role": "system",
+      "content": "长期记忆 6：用户常做技术标书，偏好正式书面语。"
+    },
+    {
+      "role": "system",
+      "content": "调度说明：本会话为定时任务，完成后写交付卡。"
+    }
+  ],
+  "report": {
+    "intervened": false,
+    "collapsed": false,
+    "before": {
+      "dim": 64,
+      "n_items": 8,
+      "n_aspects": 1,
+      "q_exc": 1.0,
+      "q_reg": 1.3524641868732081,
+      "q": 1.162954937593546,
+      "k_exc": 5.281680800503338,
+      "k_tr": 5.281680800503338,
+      "k": 5.281680800503338,
+      "sigma": 4.118725862909792,
+      "collapsed": false,
+      "erank_H": 5.281680800503338,
+      "erank_Z": 5.281680800503338,
+      "iso_score": 0.5651728408628771,
+      "redundancy": 0.03571428571428571,
+      "near_dup_pairs": 1,
+      "mean_coverage": 0.29507362625358347
+    },
+    "after": {
+      "dim": 64,
+      "n_items": 8,
+      "n_aspects": 1,
+      "q_exc": 1.0,
+      "q_reg": 1.3524641868732081,
+      "q": 1.162954937593546,
+      "k_exc": 5.281680800503338,
+      "k_tr": 5.281680800503338,
+      "k": 5.281680800503338,
+      "sigma": 4.118725862909792,
+      "collapsed": false,
+      "erank_H": 5.281680800503338,
+      "erank_Z": 5.281680800503338,
+      "iso_score": 0.5651728408628771,
+      "redundancy": 0.03571428571428571,
+      "near_dup_pairs": 1,
+      "mean_coverage": 0.29507362625358347
+    },
+    "selected_count": 8,
+    "dropped_count": 0,
+    "tokens_before": 188,
+    "tokens_after": 188,
+    "goal": "写电能质量测试报告结论",
+    "prefix_kept": 0
+  },
+  "stats": {
+    "calls": 1,
+    "intervened": 0,
+    "rate": 0.0,
+    "tokens_saved": 0,
+    "dropped": 0
+  }
+}

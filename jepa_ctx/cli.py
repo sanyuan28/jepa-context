@@ -15,6 +15,9 @@ from .manager import JepaContextManager
 
 
 def _load_lines(path: str) -> List[str]:
+    """每行一项。path 为 '-' 时从标准输入读，供子进程管道式调用（如宿主内核的上下文守卫）。"""
+    if path == "-":
+        return [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
     p = Path(path)
     return [ln.strip() for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
 

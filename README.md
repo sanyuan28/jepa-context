@@ -95,6 +95,9 @@ python -m jepa_ctx.cli doctor --goal "目标；需求面A；需求面B" --items 
 # 打包（--json 输出结构化结果，便于 Agent 解析）
 python -m jepa_ctx.cli pack --goal "..." --items ctx.txt --budget 8 --json
 
+# 管道式调用：--items - 从 stdin 读（宿主内核的上下文守卫走这条路径，不落临时文件）
+printf '块1\n块2\n' | python -m jepa_ctx.cli pack --goal "..." --items - --budget 4 --json
+
 # 按需压缩，原地写回文件
 python -m jepa_ctx.cli compact --goal "..." --items ctx.txt --keep 12
 
@@ -491,7 +494,7 @@ WorkBuddy 自带的是**容量/持久化**视角：右下角灰圈按 token 显�
 python -m unittest discover -s tests -v
 ```
 
-207 项测试：核心库 7 + MCP 11 + WorkBuddy 适配与 token 9 + 迭代 4 十项 + 迭代 5 十二项 + 迭代 6 十八项 + 迭代 7 十四项 + 迭代 8 十二项 + 迭代 9 十项 + 迭代 10 六项 + 迭代 11 五项 + 迭代 12 六项 + 迭代 13 五项 + 迭代 14 八项 + 迭代 15 二十四项（审计服务判定/回滚定位/HTTP 契约/并发/枚举量词清洗/CLI）+ 迭代 16 三十三项（压前留一测试/风险分级/收益代价/四种裁决/HTTP /plan /verify/MCP/CLI）+ 迭代 17 十七项（SSE 流式通道/增量 tool_calls 归一/首块前重试/流中断不重放/AgentLoop 流式与 on_delta/wrap 的 .stream 透传/稳定前缀 prefix_kept/显式 stable_head/跨轮前缀一致/MCP prefix_stable）。覆盖要求拆点枚举/数值/分句、罚则过滤、逐点举证与聚合、审阅逐点建议、detailed 开关、LLM 适配器请求格式/重试/env 解析/原生工具调用、AgentLoop 端到端直驱与批量执行、AutoGuard 健康放行/坍缩干预/无损投影/长任务桥接、知识库缓存失效与文档解析、增量诊断、持久化/检查点、要求台账与覆盖、文档结构与预算、章节打包隔离、可逆摘要、事实归一与冲突、知识库分块检索折叠、审阅闸门、大集合性能与语义缓存、长任务 CLI、MCP 长任务全链路。
+213 项测试：核心库 7 + MCP 11 + WorkBuddy 适配与 token 9 + 迭代 4 十项 + 迭代 5 十二项 + 迭代 6 十八项 + 迭代 7 十四项 + 迭代 8 十二项 + 迭代 9 十项 + 迭代 10 六项 + 迭代 11 五项 + 迭代 12 六项 + 迭代 13 五项 + 迭代 14 八项 + 迭代 15 二十四项（审计服务判定/回滚定位/HTTP 契约/并发/枚举量词清洗/CLI）+ 迭代 16 三十三项（压前留一测试/风险分级/收益代价/四种裁决/HTTP /plan /verify/MCP/CLI）+ 迭代 17 十七项（SSE 流式通道/增量 tool_calls 归一/首块前重试/流中断不重放/AgentLoop 流式与 on_delta/wrap 的 .stream 透传/稳定前缀 prefix_kept/显式 stable_head/跨轮前缀一致/MCP prefix_stable）+ 迭代 18 六项（CLI `--items -` 读 stdin/与文件模式结果一致/空 stdin 优雅返回）。覆盖要求拆点枚举/数值/分句、罚则过滤、逐点举证与聚合、审阅逐点建议、detailed 开关、LLM 适配器请求格式/重试/env 解析/原生工具调用、AgentLoop 端到端直驱与批量执行、AutoGuard 健康放行/坍缩干预/无损投影/长任务桥接、知识库缓存失效与文档解析、增量诊断、持久化/检查点、要求台账与覆盖、文档结构与预算、章节打包隔离、可逆摘要、事实归一与冲突、知识库分块检索折叠、审阅闸门、大集合性能与语义缓存、长任务 CLI、MCP 长任务全链路。
 
 ## 实现细节
 
