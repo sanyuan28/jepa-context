@@ -98,7 +98,8 @@ class TestMCPServer(unittest.TestCase):
         self.assertIn("jepa_context_review", names)
         self.assertIn("jepa_context_kb", names)
         self.assertIn("jepa_context_agent", names)
-        self.assertEqual(len(names), 17)
+        self.assertIn("jepa_context_audit", names)
+        self.assertEqual(len(names), 18)
         for t in resp["result"]["tools"]:
             self.assertEqual(t["inputSchema"]["type"], "object")
 

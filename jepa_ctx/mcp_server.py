@@ -415,6 +415,56 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["action"],
         },
     },
+    {
+        "name": "jepa_context_audit",
+        "description": (
+            "覆盖审计（给压缩代理用）：传入要求 + 当前可见的上下文块（含已折叠的摘要块），"
+            "返回检点级覆盖、缺口清单与「该解压哪一块」的回滚建议。"
+            "上下文压缩前后各调一次即可判断压缩有没有把硬性约束压丢。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "requirements": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "要求列表；也可传整段要求文本由服务端自动切分",
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "text": {"type": "string"},
+                            "compressed": {"type": "boolean", "default": False},
+                        },
+                        "required": ["text"],
+                    },
+                    "description": "当前可见的上下文块；摘要块标 compressed=true",
+                },
+                "archived": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "text": {"type": "string"},
+                        },
+                        "required": ["text"],
+                    },
+                    "description": "已被折叠的原文块，用于定位回滚目标",
+                },
+                "threshold": {"type": "number", "default": 0.8},
+                "semantic": {"type": "boolean", "default": False},
+                "baseline": {
+                    "type": "object",
+                    "description": "压缩前基线 {points_total, points_covered}，用于算退化量",
+                },
+            },
+            "required": ["requirements", "items"],
+        },
+    },
 ]
 
 
@@ -671,6 +721,17 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                     args.get("query", ""), namespace=args.get("namespace"),
                     top_k=int(args.get("top_k", 5)))})
             return _tool_result(ctx.kb.stats())
+
+        if name == "jepa_context_audit":
+            from .audit_api import audit_context
+            return _tool_result(audit_context({
+                "requirements": args.get("requirements"),
+                "items": args.get("items"),
+                "archived": args.get("archived") or [],
+                "threshold": args.get("threshold", 0.8),
+                "semantic": bool(args.get("semantic", False)),
+                "baseline": args.get("baseline"),
+            }))
 
         return _tool_result({"error": f"unknown tool: {name}"}, is_error=True)
     except Exception as exc:  # noqa: BLE001

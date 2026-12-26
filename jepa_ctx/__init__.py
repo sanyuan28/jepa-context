@@ -35,6 +35,7 @@ from .kb import KnowledgeBase, chunk_document, parse_document
 from .longtask import LongTaskContext
 from .autoguard import AutoGuard, AgentLoop, LoopStep, default_parse_tool_call
 from .llm_client import OpenAICompatLLM, env_llm, scripted_llm, LLMError
+from .audit_api import audit_context, AuditServer, serve
 
 __all__ = [
     "JepaContextManager",
@@ -90,6 +91,9 @@ __all__ = [
     "AgentLoop",
     "LoopStep",
     "default_parse_tool_call",
+    "audit_context",
+    "AuditServer",
+    "serve",
 ]
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"

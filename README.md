@@ -225,10 +225,62 @@ python scripts/verify_integration.py
 宿主已对 `jepa-context` 完成信任与工具发现（`~/.workbuddy-ai/mcp-approvals.json` + `mcp-tool-list.json`）：
 
 - 审批条目 `9c240809…::jepa-context` 的 configHash 与 `mcp.json` 条目按宿主 `computeTrustConfigHash` 算法重算结果一致。
-- 早先宿主缓存的是当时的工具列表；本轮新增 `jepa_context_agent` 后本机 `mcp_server.TOOLS` 为 17 个，宿主在新会话重新 `tools/list` 时会拿到完整 17 个（工具描述与本机逐字一致）。
+- 早先宿主缓存的是当时的工具列表；本轮新增 `jepa_context_agent` / `jepa_context_audit` 后本机 `mcp_server.TOOLS` 为 18 个，宿主在新会话重新 `tools/list` 时会拿到完整 18 个（工具描述与本机逐字一致）。
 - 宿主把 `mcp.json` 规范化（路径转 `/`、env 排序），用规范化后的配置重跑 `verify_integration.py` 仍 25/25 通过。
 
-> 运行中的旧会话在启动时已固定工具集，不会热加载新 MCP；新开任务/会话即可直接调用这 17 个工具。
+> 运行中的旧会话在启动时已固定工具集，不会热加载新 MCP；新开任务/会话即可直接调用这 18 个工具。
+
+## 覆盖审计服务（给上下文压缩代理用）
+
+billion-context 一类的传输层压缩代理把上下文管理当成 **token 预算**问题：代理夹在 Agent 与模型 API 之间，注入 `compress` / `decompress` / `search_context` / `acp_status`，让模型自己决定何时压、压哪段。它的健康度指标是前缀缓存命中率（96–99%）与净 token 收益——衡量**压得省不省**，不衡量**压得对不对**。
+
+压缩把含硬性约束的证据折进分层摘要后，模型下一轮读到的是自然语言转述，"必须 PDF / 不少于 5000 字 / 必须包含团队配置"会静默失效，而 token 报表依然漂亮。`jepa-ctx audit-serve` 补的就是这一格。
+
+```bash
+jepa-ctx audit-serve --port 8791        # 起服务
+curl -s http://127.0.0.1:8791/health    # {"ok":true,"service":"jepa-context-audit"}
+
+# 一次性审计（也可从 stdin 读）
+jepa-ctx audit --payload req.json
+```
+
+请求体（压缩代理在 fold 前后各调一次）：
+
+```json
+{
+  "requirements": ["必须包含市场分析、产品规划、团队配置、实施计划"],
+  "items":    [{"id": "m1", "text": "市场分析：…", "compressed": false},
+               {"id": "sum-1", "text": "已折叠人员与工期讨论…", "compressed": true}],
+  "archived": [{"id": "m3", "text": "团队配置：项目经理 1 名…"}],
+  "baseline": {"points_total": 9, "points_covered": 9}
+}
+```
+
+返回 `verdict`（`healthy` / `degraded` / `critical`）、检点级覆盖、缺口清单，以及**该解压哪一块**：
+
+```
+【第一次压缩后】verdict=critical  覆盖 7/9 = 78%  (Δ-2 检点)
+    缺口 r0001 [partial] 必须包含市场分析、产品规划、团队配置、实施计划
+        未举证：团队配置、实施计划
+    回滚建议 decompress(m4) ← 检点「实施计划」 score=0.7358
+    回滚建议 decompress(m3) ← 检点「团队配置」 score=0.636
+```
+
+设计要点：
+
+- **旁路 HTTP，不进入模型请求体**——对前缀缓存零影响，不会打破代理辛苦维持的 96–99% 命中率。
+- **无状态**：压缩代理持有会话状态，审计只做一次无副作用的判定。
+- **fail-open**：服务不可达时客户端返回 `verdict="unavailable"` 而非抛错，不阻断主链路。
+- 同时暴露为 MCP 工具 `jepa_context_audit`，MCP 原生宿主可直接调用。
+
+跑闭环演示（压缩 → 审计 → 回滚 → 复审）：
+
+```bash
+python examples/acp_audit_loop.py
+# 压缩前 9/9 healthy → 压缩后 7/9 critical → 回滚 2 块 → 9/9 healthy
+```
+
+billion-context 侧的接入见 `integrations/billion-context/`（TS 工具模块 + 21 项 Node 断言 + 三步接法）。
 
 ## 与 WorkBuddy 内置上下文管理的关系
 
@@ -343,7 +395,7 @@ WorkBuddy 自带的是**容量/持久化**视角：右下角灰圈按 token 显�
 python -m unittest discover -s tests -v
 ```
 
-133 项测试：核心库 7 + MCP 11 + WorkBuddy 适配与 token 9 + 迭代 4 十项 + 迭代 5 十二项 + 迭代 6 十八项 + 迭代 7 十四项 + 迭代 8 十二项 + 迭代 9 十项 + 迭代 10 六项 + 迭代 11 五项 + 迭代 12 六项 + 迭代 13 五项 + 迭代 14 八项（增量诊断指纹缓存/失效/正确性/性能）。覆盖要求拆点枚举/数值/分句、罚则过滤、逐点举证与聚合、审阅逐点建议、detailed 开关、LLM 适配器请求格式/重试/env 解析/原生工具调用、AgentLoop 端到端直驱与批量执行、AutoGuard 健康放行/坍缩干预/无损投影/长任务桥接、知识库缓存失效与文档解析、增量诊断、持久化/检查点、要求台账与覆盖、文档结构与预算、章节打包隔离、可逆摘要、事实归一与冲突、知识库分块检索折叠、审阅闸门、大集合性能与语义缓存、长任务 CLI、MCP 长任务全链路。
+157 项测试：核心库 7 + MCP 11 + WorkBuddy 适配与 token 9 + 迭代 4 十项 + 迭代 5 十二项 + 迭代 6 十八项 + 迭代 7 十四项 + 迭代 8 十二项 + 迭代 9 十项 + 迭代 10 六项 + 迭代 11 五项 + 迭代 12 六项 + 迭代 13 五项 + 迭代 14 八项 + 迭代 15 二十四项（审计服务判定/回滚定位/HTTP 契约/并发/枚举量词清洗/CLI）。覆盖要求拆点枚举/数值/分句、罚则过滤、逐点举证与聚合、审阅逐点建议、detailed 开关、LLM 适配器请求格式/重试/env 解析/原生工具调用、AgentLoop 端到端直驱与批量执行、AutoGuard 健康放行/坍缩干预/无损投影/长任务桥接、知识库缓存失效与文档解析、增量诊断、持久化/检查点、要求台账与覆盖、文档结构与预算、章节打包隔离、可逆摘要、事实归一与冲突、知识库分块检索折叠、审阅闸门、大集合性能与语义缓存、长任务 CLI、MCP 长任务全链路。
 
 ## 实现细节
 

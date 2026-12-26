@@ -105,6 +105,14 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--semantic", action="store_true", help="启用语料内语义嵌入")
     m.add_argument("--json", action="store_true")
 
+    au = sub.add_parser("audit-serve", help="覆盖审计 HTTP 服务：供上下文压缩代理压缩前后调用")
+    au.add_argument("--host", default="127.0.0.1")
+    au.add_argument("--port", type=int, default=8791)
+    au.add_argument("--verbose", action="store_true", help="打印每个请求的访问日志")
+
+    ao = sub.add_parser("audit", help="一次性覆盖审计：读 JSON 请求体，输出检点级覆盖与回滚建议")
+    ao.add_argument("--payload", default=None, help="JSON 请求体文件；不填则从 stdin 读")
+
     demo = sub.add_parser("demo", help="运行内置坍缩演示")
     demo.add_argument("--json", action="store_true")
     return ap
@@ -116,6 +124,30 @@ def main(argv=None) -> int:
     if args.cmd == "demo":
         from examples.demo import run_demo
         run_demo(as_json=args.json)
+        return 0
+
+    if args.cmd == "audit-serve":
+        from .audit_api import serve as serve_audit
+        serve_audit(host=args.host, port=args.port, verbose=args.verbose)
+        return 0
+
+    if args.cmd == "audit":
+        from .audit_api import audit_context
+        if args.payload:
+            raw = Path(args.payload).read_text(encoding="utf-8")
+        else:
+            raw = sys.stdin.read()
+        try:
+            payload = json.loads(raw)
+        except (ValueError, TypeError):
+            print("请求体不是合法 JSON", file=sys.stderr)
+            return 1
+        try:
+            out = audit_context(payload)
+        except ValueError as exc:
+            print(f"审计失败：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, **out}, ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "doctor":
