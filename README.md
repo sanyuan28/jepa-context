@@ -232,7 +232,7 @@ python scripts/verify_integration.py
 
 ## 覆盖审计服务（给上下文压缩代理用）
 
-billion-context 一类的传输层压缩代理把上下文管理当成 **token 预算**问题：代理夹在 Agent 与模型 API 之间，注入 `compress` / `decompress` / `search_context` / `acp_status`，让模型自己决定何时压、压哪段。它的健康度指标是前缀缓存命中率（96–99%）与净 token 收益——衡量**压得省不省**，不衡量**压得对不对**。
+传输层压缩代理把上下文管理当成 **token 预算**问题：代理夹在 Agent 与模型 API 之间，让模型自己决定何时压、压哪段。它的健康度指标是前缀缓存命中率与净 token 收益——衡量**压得省不省**，不衡量**压得对不对**。
 
 压缩把含硬性约束的证据折进分层摘要后，模型下一轮读到的是自然语言转述，"必须 PDF / 不少于 5000 字 / 必须包含团队配置"会静默失效，而 token 报表依然漂亮。`jepa-ctx audit-serve` 补的就是这一格。
 
@@ -256,28 +256,28 @@ jepa-ctx audit --payload req.json
 }
 ```
 
-返回 `verdict`（`healthy` / `degraded` / `critical`）、检点级覆盖、缺口清单，以及**该解压哪一块**：
+返回 `verdict`（`healthy` / `degraded` / `critical`）、检点级覆盖、缺口清单，以及**该恢复哪一块**：
 
 ```
 【第一次压缩后】verdict=critical  覆盖 7/9 = 78%  (Δ-2 检点)
     缺口 r0001 [partial] 必须包含市场分析、产品规划、团队配置、实施计划
         未举证：团队配置、实施计划
-    回滚建议 decompress(m4) ← 检点「实施计划」 score=0.7358
-    回滚建议 decompress(m3) ← 检点「团队配置」 score=0.636
+    恢复建议 restore(m4) ← 检点「实施计划」 score=0.7358
+    恢复建议 restore(m3) ← 检点「团队配置」 score=0.636
 ```
 
 设计要点：
 
-- **旁路 HTTP，不进入模型请求体**——对前缀缓存零影响，不会打破代理辛苦维持的 96–99% 命中率。
+- **旁路 HTTP，不进入模型请求体**——对前缀缓存零影响，不会打破代理辛苦维持的前缀缓存命中率。
 - **无状态**：压缩代理持有会话状态，审计只做一次无副作用的判定。
 - **fail-open**：服务不可达时客户端返回 `verdict="unavailable"` 而非抛错，不阻断主链路。
 - 同时暴露为 MCP 工具 `jepa_context_audit`，MCP 原生宿主可直接调用。
 
-跑闭环演示（压缩 → 审计 → 回滚 → 复审）：
+跑闭环演示（压缩 → 审计 → 恢复 → 复审）：
 
 ```bash
-python examples/acp_audit_loop.py
-# 压缩前 9/9 healthy → 压缩后 7/9 critical → 回滚 2 块 → 9/9 healthy
+python examples/context_audit_loop.py
+# 压缩前 9/9 healthy → 压缩后 7/9 critical → 恢复 2 块 → 9/9 healthy
 ```
 
 ### 压前裁决：`FoldGuard`
@@ -300,7 +300,7 @@ decide → protect：先保护（从折叠范围剔除）再压
 
 四种裁决：`allow`（压，不丢检点）/ `protect`（剔除受保护块后再压）/ `rollback`（压完退化，按 restore 回滚）/ `reject`（全部候选都受保护）。
 
-实测对比（`examples/acp_fold_loop.py`，同一份上下文、同一组候选）：
+实测对比（`examples/context_fold_loop.py`，同一份上下文、同一组候选）：
 
 | | 无闸门 | 有闸门 |
 |---|---|---|
@@ -311,7 +311,7 @@ decide → protect：先保护（从折叠范围剔除）再压
 
 省掉的不是 token，是整轮往返。
 
-billion-context 侧的接入见 `integrations/billion-context/`：`apply.mjs` 在 **0.1.219 真实源码**上打 15 处补丁（工具面 6 数组 + 2 个 Set + 提示词 + 3 处分派），锚点校验 + 幂等 + 语法检查；协议层 32 项 Node 断言打真实服务。
+压缩代理侧的接入见 `integrations/context-proxy/`：一套自有的旁路协议（`jepa_audit` / `jepa_fold` 两个工具，`/audit` `/plan` `/verify` 三个端点），三协议 schema 齐备，drop-in 执行器只依赖宿主的「会话 → 可见块」形状；协议层 34 项 Node 断言打真实服务通过。
 
 ## 与 WorkBuddy 内置上下文管理的关系
 

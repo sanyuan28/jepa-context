@@ -1,8 +1,8 @@
-"""迭代 15：ACPAudit —— 把覆盖几何暴露为压缩代理可调用的审计服务。
+"""迭代 15：覆盖审计服务 —— 把覆盖几何暴露为压缩代理可调用的审计接口。
 
-对应 billion-context 一类"传输层压缩代理"的缺口：它们衡量压得省不省
+对应"传输层压缩代理"的缺口：它们衡量压得省不省
 （前缀缓存命中率、净 token 收益），不衡量压得对不对。本迭代提供一个
-无状态 HTTP 审计接口，压缩前后各调一次即可拿到检点级覆盖与回滚定位。
+无状态 HTTP 审计接口，压缩前后各调一次即可拿到检点级覆盖与恢复定位。
 """
 
 import io
@@ -68,7 +68,7 @@ class TestAuditContext(unittest.TestCase):
         self.assertEqual(out["verdict"], "critical")
         self.assertFalse(out["passed"])
         self.assertTrue(out["must_missing"])
-        self.assertIn("decompress", out["advice"])
+        self.assertIn("restore", out["advice"])
 
     def test_degraded_when_coverage_drops(self):
         out = audit_context({

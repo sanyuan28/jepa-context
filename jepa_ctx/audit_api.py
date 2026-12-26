@@ -2,7 +2,7 @@
 
 背景
 ----
-billion-context 一类的"传输层压缩代理"把上下文管理当成 token 预算问题：它的
+传输层压缩代理把上下文管理当成 token 预算问题：它的
 健康度指标是前缀缓存命中率与净 token 收益，衡量的是**压得省不省**，不衡量
 **压得对不对**。压缩一旦把含硬性约束的证据折进分层摘要，模型下一轮读到的是
 一段自然语言转述，"必须 A4 / PDF / 不少于 5000 字"这类约束会静默失效。
@@ -256,7 +256,7 @@ def audit_context(payload: Dict[str, Any]) -> Dict[str, Any]:
     if verdict == "critical":
         advice = (
             "硬性约束未被满足：这是压缩后最危险的退化。"
-            f"先 decompress {len(restore)} 个归档块，再重新 fold。"
+            f"先 restore {len(restore)} 个归档块，再重新 fold。"
         )
     elif verdict == "degraded":
         advice = (

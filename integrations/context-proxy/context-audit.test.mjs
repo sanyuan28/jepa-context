@@ -1,14 +1,23 @@
 /**
- * acp-audit 的 Node 侧测试：直接打真实的 jepa-context 审计服务。
+ * context-audit 的 Node 侧测试：直接打真实的 jepa-context 审计服务。
  *
  * 跑法（先起服务）：
  *   jepa-ctx audit-serve --port 8791
- *   node --experimental-strip-types integrations/billion-context/acp-audit.test.mjs
+ *   node --experimental-strip-types integrations/context-proxy/context-audit.test.mjs
  */
 import assert from "node:assert/strict";
 
-const mod = await import("./acp-audit.ts");
-const { runAcpAudit, runAcpFoldPlan, suggestNext, renderAudit, ACP_AUDIT_TOOL_NAME, ACP_AUDIT_TOOL_OPENAI } = mod;
+const mod = await import("./context-audit.ts");
+const {
+  runJepaAudit,
+  runJepaFoldPlan,
+  suggestNext,
+  renderAudit,
+  JEPA_AUDIT_TOOL_NAME,
+  JEPA_AUDIT_TOOL_OPENAI,
+  JEPA_FOLD_TOOL_NAME,
+  JEPA_FOLD_TOOL_OPENAI,
+} = mod;
 
 const ENDPOINT = process.env.JEPA_AUDIT_URL ?? "http://127.0.0.1:8791";
 
@@ -42,14 +51,19 @@ function check(name, cond, detail = "") {
   }
 }
 
-console.log(`acp_audit 集成测试 @ ${ENDPOINT}`);
+console.log(`jepa_audit / jepa_fold 协议测试 @ ${ENDPOINT}`);
 
 // 1. 工具 schema 符合三协议
-check("schema: openai function name", ACP_AUDIT_TOOL_OPENAI.function.name === ACP_AUDIT_TOOL_NAME);
-check("schema: required has requirements", ACP_AUDIT_TOOL_OPENAI.function.parameters.required.includes("requirements"));
+check("schema: openai function name", JEPA_AUDIT_TOOL_OPENAI.function.name === JEPA_AUDIT_TOOL_NAME);
+check("schema: required has requirements", JEPA_AUDIT_TOOL_OPENAI.function.parameters.required.includes("requirements"));
+check("schema: fold tool name", JEPA_FOLD_TOOL_OPENAI.function.name === JEPA_FOLD_TOOL_NAME);
+check(
+  "schema: fold required has fold_ids",
+  JEPA_FOLD_TOOL_OPENAI.function.parameters.required.includes("fold_ids"),
+);
 
 // 2. 健康路径：压缩后检点仍被覆盖
-const healthy = await runAcpAudit(
+const healthy = await runJepaAudit(
   { requirements: ["必须包含市场分析、产品规划、团队配置"] },
   BLOCKS,
   ARCHIVED,
@@ -61,8 +75,8 @@ check("healthy: no next action", healthy.next === null);
 check("healthy: coverage 1.0", healthy.points_coverage >= 0.99, String(healthy.points_coverage));
 check("healthy: elapsed_ms present", typeof healthy.elapsed_ms === "number");
 
-// 3. 退化路径：团队配置被压丢 → 定位到归档块 b2 → 建议 decompress
-const degraded = await runAcpAudit(
+// 3. 退化路径：团队配置被压丢 → 定位到归档块 b2 → 建议 restore
+const degraded = await runJepaAudit(
   { requirements: ["系统应覆盖市场分析、产品规划、团队配置"] },
   [{ id: "m1", text: "系统含市场分析与产品规划两章。", compressed: true }],
   ARCHIVED,
@@ -71,28 +85,28 @@ const degraded = await runAcpAudit(
 check("degraded: verdict", degraded.verdict === "degraded", degraded.verdict);
 check("degraded: has gaps", degraded.gaps.length >= 1);
 check("degraded: restore hits b2", degraded.restore.some((r) => r.archived_id === "b2"));
-check("degraded: next is decompress", degraded.next?.tool === "decompress");
+check("degraded: next action restore", degraded.next?.action === "restore", JSON.stringify(degraded.next));
 check(
   "degraded: next args carry block ids",
-  Array.isArray(degraded.next?.args?.blocks) && degraded.next.args.blocks.includes("b2"),
+  Array.isArray(degraded.next?.args?.block_ids) && degraded.next.args.block_ids.includes("b2"),
 );
 
 // 4. 渲染文本可读
 const text = renderAudit(degraded);
 check("render: mentions verdict", text.includes("verdict=degraded"));
-check("render: mentions next action", text.includes("next: decompress"));
+check("render: mentions next action", text.includes("next: restore"));
 
-// 5. 无归档可回滚时退化为 search_context
-const noArchive = await runAcpAudit(
+// 5. 无归档可恢复时退化为 search
+const noArchive = await runJepaAudit(
   { requirements: ["系统应覆盖市场分析、产品规划、团队配置"] },
   [{ id: "m1", text: "只有市场分析。" }],
   [],
   { endpoint: ENDPOINT },
 );
-check("no archive: next is search_context", noArchive.next?.tool === "search_context", JSON.stringify(noArchive.next));
+check("no archive: next action search", noArchive.next?.action === "search", JSON.stringify(noArchive.next));
 
 // 6. fail-open：服务不可达不阻断主链路
-const down = await runAcpAudit(
+const down = await runJepaAudit(
   { requirements: ["必须包含市场分析"] },
   BLOCKS,
   ARCHIVED,
@@ -104,7 +118,7 @@ check("fail-open: passed stays true", down.passed === true);
 check("fail-open: next null", down.next === null);
 
 // 7. 压前裁决：m3/m4 是 must 检点的唯一证据 → 不可压
-const plan = await runAcpFoldPlan(
+const plan = await runJepaFoldPlan(
   { requirements: HARD },
   ALL_BLOCKS,
   ["m3", "m4", "m7", "m8"],
@@ -119,7 +133,7 @@ check("plan: records the points", plan.protected.some((x) => x.points.includes("
 check("plan: tokens_saved > 0", plan.tokens_saved > 0);
 check("plan: advice mentions must", plan.advice.includes("must"));
 
-const safePlan = await runAcpFoldPlan(
+const safePlan = await runJepaFoldPlan(
   { requirements: HARD },
   ALL_BLOCKS,
   ["m7", "m8"],
@@ -129,7 +143,7 @@ const safePlan = await runAcpFoldPlan(
 check("plan: safe fold allowed", safePlan.risk === "safe" && safePlan.allowed === true, safePlan.risk);
 check("plan: safe has no protected", safePlan.protected.length === 0);
 
-const downPlan = await runAcpFoldPlan(
+const downPlan = await runJepaFoldPlan(
   { requirements: HARD },
   ALL_BLOCKS,
   ["m7"],

@@ -1,6 +1,6 @@
 """foldguard —— 压前保护 + 压后回滚：把"该不该压、压哪块、压坏了怎么回"合成一次裁决。
 
-billion-context 的 compress 是模型驱动的：模型说压哪段，代理照做。问题在于压缩前
+压缩代理的 fold 是模型驱动的：模型说压哪段，代理照做。问题在于压缩前
 没有任何东西拦住"这块一压就丢硬约束"——只有压缩完之后，token 报表依然漂亮，
 而"必须 PDF / 必须包含团队配置"已经退化成摘要里的一句转述。
 
@@ -225,7 +225,7 @@ def verify_fold(
 ) -> Dict[str, Any]:
     """模拟"这些块已被折叠成 summary_text"，审计压缩后的视图。
 
-    返回 verdict、检点前后对比、回滚集（该 decompress 哪些块）与 token 变化。
+    返回 verdict、检点前后对比、恢复集（该 restore 哪些块）与 token 变化。
     """
     rows = _coerce_rows(blocks, "m")
     fold_set = {str(x) for x in fold_ids}
@@ -261,13 +261,13 @@ def verify_fold(
     if after["verdict"] == "healthy":
         next_action = None
     elif restore:
-        next_action = {"tool": "decompress", "blocks": restore}
+        next_action = {"action": "restore", "block_ids": restore}
     else:
         probe = next(
             (p for g in after.get("gaps", []) for p in g.get("missing_points", []) if p),
             "",
         )
-        next_action = {"tool": "search_context", "query": probe} if probe else None
+        next_action = {"action": "search", "query": probe} if probe else None
 
     return {
         "verdict": after["verdict"],

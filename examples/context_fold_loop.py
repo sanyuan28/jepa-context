@@ -7,7 +7,7 @@
 B 省掉的不是 token，是"压缩-审计-回滚-重压"这一整轮往返。
 
 跑法：
-    python examples/acp_fold_loop.py
+    python examples/context_fold_loop.py
 """
 
 import os
@@ -56,7 +56,7 @@ def main() -> int:
           f" → {a['after']['points_covered']}/{a['after']['points_total']}"
           f"  (Δ{a['delta_points']:+d})")
     print(f"  token {a['tokens_before']} → {a['tokens_after']}（省 {a['tokens_saved']}）")
-    print(f"  回滚：decompress({a['restore']})，然后再压一次、再审计一次")
+    print(f"  恢复：restore({a['restore']})，然后再压一次、再审计一次")
     rounds_a = 1 + 1 + 1          # 压 → 审计 → 回滚
     print(f"  代价：{rounds_a} 轮往返，净省 {a['tokens_saved']} token 但中途丢过 {abs(a['delta_points'])} 个检点")
 

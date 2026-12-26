@@ -1,39 +1,48 @@
 /**
- * acp_audit —— 给 billion-context 注入的第 5 个上下文工具。
+ * jepa_audit / jepa_fold —— 上下文压缩代理的覆盖审计协议（jepa-context 自有协议）。
  *
  * 为什么需要它
  * ------------
- * billion-context 的四件套（compress / decompress / search_context / acp_status）
- * 解决的是"token 预算"：怎么在 100K 窗口里塞下十亿 token。它的健康度指标是
- * 前缀缓存命中率与 FOLD ECONOMICS 净 token 收益 —— 衡量**压得省不省**，
- * 不衡量**压得对不对**。
+ * 传输层压缩代理把上下文管理当成 token 预算问题：健康度指标是前缀缓存命中率与
+ * 净 token 收益 —— 衡量**压得省不省**，不衡量**压得对不对**。
  *
  * 压缩一旦把含硬性约束的证据折进分层摘要，模型下一轮读到的是自然语言转述，
  * "必须 A4 / PDF / 不少于 5000 字"这类约束会静默失效，而 token 报表依然漂亮。
  *
- * acp_audit 补的就是这个缺口：把"要求拆成原子检点 → 逐点在当前可见块里找证据
+ * 本协议补的就是这个缺口：把"要求拆成原子检点 → 逐点在当前可见块里找证据
  * → 缺口在归档块里定位"交给一个几何审计服务（jepa-context），返回
- * verdict / 覆盖率 / 缺口 / 该解压哪一块。
+ * verdict / 覆盖率 / 缺口 / 该恢复哪一块。
+ *
+ * 协议面（两个工具）
+ * ------------------
+ * jepa_audit —— 压后审计：现在对不对，该恢复哪几块（POST /audit）
+ * jepa_fold  —— 压前裁决：这样压行不行，能省多少 token（POST /plan）
  *
  * 接法（三步）
  * -----------
- * 1. 起审计服务：`jepa-ctx audit-serve --port 8791`（jepa-context 侧）
- * 2. 本模块的 schema 追加进 kernel 的 ACP_TOOLS_OPENAI / _ANTHROPIC / _RESPONSES
- * 3. 工具分派里把 acp_audit 路由到 runAcpAudit(args, {blocks, archived})
+ * 1. 起审计服务：`jepa-ctx audit-serve --port 8791`
+ * 2. 把本模块的 schema 挂到宿主的工具面（OpenAI / Anthropic / Responses 三种形状都有）
+ * 3. 工具分派里把 jepa_audit / jepa_fold 路由到 runJepaAudit / runJepaFoldPlan
  *
  * 注意：本模块只做"块 → 审计请求 → 模型可读结论"的搬运，不持有会话状态；
- * 块的归属、折叠关系仍由 billion-context 自己管理。
+ * 块的归属、折叠关系仍由宿主自己管理。
  */
 
-export const ACP_AUDIT_TOOL_NAME = "acp_audit";
+export const JEPA_AUDIT_TOOL_NAME = "jepa_audit";
+export const JEPA_FOLD_TOOL_NAME = "jepa_fold";
 
-export const ACP_AUDIT_DESCRIPTION =
+export const JEPA_AUDIT_DESCRIPTION =
   "Audit whether the currently visible context still evidences every atomic point of the " +
   "given requirements. Returns per-point coverage, the exact gaps, and which archived block " +
-  "to decompress. Call it after every compress when the session carries hard constraints " +
-  "(format, length, mandatory sections). Cheaper than decompressing blindly.";
+  "to restore. Call it after every fold when the session carries hard constraints " +
+  "(format, length, mandatory sections). Cheaper than restoring blindly.";
 
-export const ACP_AUDIT_PARAMETERS = {
+export const JEPA_FOLD_DESCRIPTION =
+  "Decide BEFORE folding whether the candidate blocks can be folded without losing any " +
+  "mandatory point. Returns which blocks are protected (sole evidence of a must point), " +
+  "which are safe to fold, and the net token saving.";
+
+export const JEPA_AUDIT_PARAMETERS = {
   type: "object",
   properties: {
     requirements: {
@@ -55,41 +64,88 @@ export const ACP_AUDIT_PARAMETERS = {
   required: ["requirements"],
 } as const;
 
-export const ACP_AUDIT_TOOL_OPENAI = {
+export const JEPA_FOLD_PARAMETERS = {
+  type: "object",
+  properties: {
+    requirements: {
+      type: "array",
+      items: { type: "string" },
+      description: "Hard requirements that must stay evidenced after the fold.",
+    },
+    fold_ids: {
+      type: "array",
+      items: { type: "string" },
+      description: "Ids of the blocks the caller intends to fold.",
+    },
+    summary_text: {
+      type: "string",
+      description: "The summary that will replace the folded blocks (optional).",
+    },
+    threshold: {
+      type: "number",
+      description: "Minimum point-coverage ratio to pass. Default 0.8.",
+    },
+  },
+  required: ["requirements", "fold_ids"],
+} as const;
+
+export const JEPA_AUDIT_TOOL_OPENAI = {
   type: "function" as const,
   function: {
-    name: ACP_AUDIT_TOOL_NAME,
-    description: ACP_AUDIT_DESCRIPTION,
-    parameters: ACP_AUDIT_PARAMETERS,
+    name: JEPA_AUDIT_TOOL_NAME,
+    description: JEPA_AUDIT_DESCRIPTION,
+    parameters: JEPA_AUDIT_PARAMETERS,
   },
 };
 
-export const ACP_AUDIT_TOOL_ANTHROPIC = {
-  name: ACP_AUDIT_TOOL_NAME,
-  description: ACP_AUDIT_DESCRIPTION,
-  input_schema: ACP_AUDIT_PARAMETERS,
+export const JEPA_AUDIT_TOOL_ANTHROPIC = {
+  name: JEPA_AUDIT_TOOL_NAME,
+  description: JEPA_AUDIT_DESCRIPTION,
+  input_schema: JEPA_AUDIT_PARAMETERS,
 };
 
-export const ACP_AUDIT_TOOL_RESPONSES = {
+export const JEPA_AUDIT_TOOL_RESPONSES = {
   type: "function" as const,
-  name: ACP_AUDIT_TOOL_NAME,
-  description: ACP_AUDIT_DESCRIPTION,
-  parameters: ACP_AUDIT_PARAMETERS,
+  name: JEPA_AUDIT_TOOL_NAME,
+  description: JEPA_AUDIT_DESCRIPTION,
+  parameters: JEPA_AUDIT_PARAMETERS,
 };
 
-export type AcpBlock = {
+export const JEPA_FOLD_TOOL_OPENAI = {
+  type: "function" as const,
+  function: {
+    name: JEPA_FOLD_TOOL_NAME,
+    description: JEPA_FOLD_DESCRIPTION,
+    parameters: JEPA_FOLD_PARAMETERS,
+  },
+};
+
+export const JEPA_FOLD_TOOL_ANTHROPIC = {
+  name: JEPA_FOLD_TOOL_NAME,
+  description: JEPA_FOLD_DESCRIPTION,
+  input_schema: JEPA_FOLD_PARAMETERS,
+};
+
+export const JEPA_FOLD_TOOL_RESPONSES = {
+  type: "function" as const,
+  name: JEPA_FOLD_TOOL_NAME,
+  description: JEPA_FOLD_DESCRIPTION,
+  parameters: JEPA_FOLD_PARAMETERS,
+};
+
+export type JepaBlock = {
   id: string;
   text: string;
   compressed?: boolean;
 };
 
-export type AcpAuditArgs = {
+export type JepaAuditArgs = {
   requirements: string[];
   threshold?: number;
   include_archived?: boolean;
 };
 
-export type AcpAuditGap = {
+export type JepaAuditGap = {
   id: string;
   type?: string;
   text: string;
@@ -99,13 +155,13 @@ export type AcpAuditGap = {
   missing_points?: string[];
 };
 
-export type AcpAuditRestore = {
+export type JepaAuditRestore = {
   archived_id: string;
   score: number;
   for_point: string;
 };
 
-export type AcpAuditResult = {
+export type JepaAuditResult = {
   ok: boolean;
   verdict: "healthy" | "degraded" | "critical" | string;
   passed: boolean;
@@ -115,20 +171,21 @@ export type AcpAuditResult = {
   points_coverage: number;
   delta_points?: number | null;
   must_missing?: string[];
-  gaps: AcpAuditGap[];
-  restore: AcpAuditRestore[];
+  gaps: JepaAuditGap[];
+  restore: JepaAuditRestore[];
   blocks?: { visible: number; compressed: number; archived: number };
   elapsed_ms?: number;
-  next?: AcpAuditNext | null;
+  next?: JepaAuditNext | null;
 };
 
-export type AcpAuditNext = {
-  tool: "decompress" | "search_context";
+/** 下一步建议动作：restore 恢复归档块；search 在折叠摘要里检索。 */
+export type JepaAuditNext = {
+  action: "restore" | "search";
   args: Record<string, unknown>;
   reason: string;
 };
 
-export type AcpAuditOptions = {
+export type JepaAuditOptions = {
   endpoint?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
@@ -143,19 +200,19 @@ function auditUrl(endpoint: string): string {
 }
 
 /**
- * 把审计结论翻译成"下一步该调哪个工具"。
+ * 把审计结论翻译成"下一步该做什么"。
  *
- * 这是整个集成里最关键的一步：模型不需要理解几何，只需要照做。
- * 有归档块命中缺口 → decompress；归档块也没救 → search_context 去摘要里翻。
+ * 这是整个协议里最关键的一步：模型不需要理解几何，只需要照做。
+ * 有归档块命中缺口 → restore；归档块也没救 → search 去摘要里翻。
  */
-export function suggestNext(result: AcpAuditResult | null | undefined): AcpAuditNext | null {
+export function suggestNext(result: JepaAuditResult | null | undefined): JepaAuditNext | null {
   if (!result || result.verdict === "healthy") return null;
   const ids = (result.restore ?? []).map((r) => r.archived_id).filter(Boolean);
   if (ids.length > 0) {
     return {
-      tool: "decompress",
-      args: { blocks: ids },
-      reason: `${ids.length} 个归档块命中缺口检点，解压它们比重新叙述更省 token`,
+      action: "restore",
+      args: { block_ids: ids },
+      reason: `${ids.length} 个归档块命中缺口检点，恢复它们比重新叙述更省 token`,
     };
   }
   const probe = (result.gaps ?? [])
@@ -164,19 +221,19 @@ export function suggestNext(result: AcpAuditResult | null | undefined): AcpAudit
     .find((s) => s.length > 0);
   if (probe) {
     return {
-      tool: "search_context",
+      action: "search",
       args: { query: probe },
-      reason: "归档块没有直接命中，先在压缩摘要里搜这个检点",
+      reason: "归档块没有直接命中，先在折叠摘要里搜这个检点",
     };
   }
   return null;
 }
 
 /** 渲染成模型可读的紧凑文本块（塞进 tool_result 用）。 */
-export function renderAudit(result: AcpAuditResult): string {
+export function renderAudit(result: JepaAuditResult): string {
   const pct = Math.round((result.points_coverage ?? 0) * 100);
   const lines: string[] = [
-    `[${ACP_AUDIT_TOOL_NAME}] verdict=${result.verdict} ` +
+    `[${JEPA_AUDIT_TOOL_NAME}] verdict=${result.verdict} ` +
       `points=${result.points_covered}/${result.points_total} (${pct}%)`,
   ];
   if (result.delta_points !== null && result.delta_points !== undefined) {
@@ -192,7 +249,7 @@ export function renderAudit(result: AcpAuditResult): string {
   }
   lines.push(`  advice: ${result.advice}`);
   if (result.next) {
-    lines.push(`  next: ${result.next.tool}(${JSON.stringify(result.next.args)}) — ${result.next.reason}`);
+    lines.push(`  next: ${result.next.action}(${JSON.stringify(result.next.args)}) — ${result.next.reason}`);
   }
   return lines.join("\n");
 }
@@ -201,14 +258,14 @@ export function renderAudit(result: AcpAuditResult): string {
  * 执行一次审计。
  *
  * 服务不可达时返回 verdict="unavailable" 而不是抛错 —— 压缩代理不能因为
- * 一个旁路服务挂掉就阻断主链路（fail-open，和 billion-context 的更新策略一致）。
+ * 一个旁路服务挂掉就阻断主链路（fail-open）。
  */
-export async function runAcpAudit(
-  args: AcpAuditArgs,
-  blocks: AcpBlock[],
-  archived: AcpBlock[] = [],
-  opts: AcpAuditOptions = {},
-): Promise<AcpAuditResult> {
+export async function runJepaAudit(
+  args: JepaAuditArgs,
+  blocks: JepaBlock[],
+  archived: JepaBlock[] = [],
+  opts: JepaAuditOptions = {},
+): Promise<JepaAuditResult> {
   const endpoint = opts.endpoint ?? process.env.JEPA_AUDIT_URL ?? DEFAULT_ENDPOINT;
   const doFetch = opts.fetchImpl ?? fetch;
   const requirements = Array.isArray(args?.requirements) ? args.requirements : [];
@@ -236,11 +293,11 @@ export async function runAcpAudit(
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    const body = (await res.json()) as AcpAuditResult & { error?: string };
+    const body = (await res.json()) as JepaAuditResult & { error?: string };
     if (!res.ok || body.ok === false) {
       return unavailable(`audit ${res.status}: ${String(body.error ?? "unknown")}`);
     }
-    const result: AcpAuditResult = { ...body, ok: true };
+    const result: JepaAuditResult = { ...body, ok: true };
     result.next = suggestNext(result);
     return result;
   } catch (err) {
@@ -251,7 +308,7 @@ export async function runAcpAudit(
   }
 }
 
-function unavailable(reason: string): AcpAuditResult {
+function unavailable(reason: string): JepaAuditResult {
   return {
     ok: false,
     verdict: "unavailable",
@@ -269,7 +326,7 @@ function unavailable(reason: string): AcpAuditResult {
 // ---------------------------------------------------------------------- //
 // 压前裁决：POST /plan
 // ---------------------------------------------------------------------- //
-export type AcpFoldPlan = {
+export type JepaFoldPlan = {
   ok: boolean;
   risk: "safe" | "risky" | "reject" | "unavailable" | string;
   allowed: boolean;
@@ -288,16 +345,16 @@ export type AcpFoldPlan = {
 /**
  * 压前裁决：这些块里哪些一压就丢 must 检点（不可压），能省多少 token。
  *
- * 与 runAcpAudit 的分工：audit 回答"现在对不对"，plan 回答"这样压行不行"。
+ * 与 runJepaAudit 的分工：audit 回答"现在对不对"，plan 回答"这样压行不行"。
  * plan 是**事前**拦截——省掉的不是 token，是"压缩-审计-回滚-重压"整轮往返。
  */
-export async function runAcpFoldPlan(
-  args: AcpAuditArgs,
-  blocks: AcpBlock[],
+export async function runJepaFoldPlan(
+  args: JepaAuditArgs,
+  blocks: JepaBlock[],
   foldIds: string[],
   summaryText = "",
-  opts: AcpAuditOptions = {},
-): Promise<AcpFoldPlan> {
+  opts: JepaAuditOptions = {},
+): Promise<JepaFoldPlan> {
   const endpoint = opts.endpoint ?? process.env.JEPA_AUDIT_URL ?? DEFAULT_ENDPOINT;
   const doFetch = opts.fetchImpl ?? fetch;
   const payload = {
@@ -317,43 +374,37 @@ export async function runAcpFoldPlan(
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    const body = (await res.json()) as AcpFoldPlan & { error?: string };
+    const body = (await res.json()) as JepaFoldPlan & { error?: string };
     if (!res.ok || body.ok === false) {
-      return {
-        ok: false,
-        risk: "unavailable",
-        allowed: true,
-        protected: [],
-        compressible: foldIds,
-        at_risk_points: [],
-        tokens_before: 0,
-        tokens_saved: 0,
-        tokens_after: 0,
-        points_total: 0,
-        points_covered: 0,
-        advice: `裁决服务不可达（${String(body.error ?? res.status)}）：按未裁决放行，保守折叠。`,
-      };
+      return foldUnavailable(
+        `裁决服务不可达（${String(body.error ?? res.status)}）：按未裁决放行，保守折叠。`,
+        foldIds,
+      );
     }
     return { ...body, ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      risk: "unavailable",
-      allowed: true,
-      protected: [],
-      compressible: foldIds,
-      at_risk_points: [],
-      tokens_before: 0,
-      tokens_saved: 0,
-      tokens_after: 0,
-      points_total: 0,
-      points_covered: 0,
-      advice: `裁决服务不可达（${msg}）：按未裁决放行，保守折叠。`,
-    };
+    return foldUnavailable(`裁决服务不可达（${msg}）：按未裁决放行，保守折叠。`, foldIds);
   } finally {
     clearTimeout(timer);
   }
+}
+
+function foldUnavailable(advice: string, foldIds: string[]): JepaFoldPlan {
+  return {
+    ok: false,
+    risk: "unavailable",
+    allowed: true,
+    protected: [],
+    compressible: foldIds,
+    at_risk_points: [],
+    tokens_before: 0,
+    tokens_saved: 0,
+    tokens_after: 0,
+    points_total: 0,
+    points_covered: 0,
+    advice,
+  };
 }
 
 function planUrl(endpoint: string): string {

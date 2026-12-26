@@ -1,10 +1,10 @@
-"""ACP 审计闭环演示：压缩 → 审计 → 回滚 → 复审。
+"""覆盖审计闭环演示：压缩 → 审计 → 恢复 → 复审。
 
-模拟 billion-context 一类压缩代理的一次 fold，但不依赖 Node 与它本身的部署：
-本脚本直接用 audit_context（HTTP 路径与之一致，见 integrations/billion-context）。
+模拟一次真实的上下文折叠，不依赖任何外部服务：
+本脚本直接用 audit_context（与 HTTP 服务同一套判定，见 integrations/context-proxy）。
 
 跑法：
-    python examples/acp_audit_loop.py
+    python examples/context_audit_loop.py
 """
 
 import os
@@ -46,7 +46,7 @@ def show(title, res, baseline=None):
         print(f"    缺口 {gap['id']} [{gap['status']}] {gap['text']}")
         print(f"        未举证：{miss}")
     for r in res["restore"]:
-        print(f"    回滚建议 decompress({r['archived_id']}) "
+        print(f"    恢复建议 restore({r['archived_id']}) "
               f"← 检点「{r['for_point']}」 score={r['score']}")
     print(f"    结论：{res['advice']}")
 
@@ -76,16 +76,16 @@ def main() -> int:
     })
     show("第一次压缩后（摘要丢掉了硬约束）", after, baseline=base)
 
-    # --- 按审计建议回滚 ---
+    # --- 按审计建议恢复 ---
     restore_ids = [r["archived_id"] for r in after["restore"]]
     if not restore_ids:
-        print("\n没有可回滚的归档块，演示中止。")
+        print("\n没有可恢复的归档块，演示中止。")
         return 1
     restored = list(compressed_view)
     for bid in restore_ids:
         src = next(t for b, t in BLOCKS if b == bid)
         restored.append({"id": bid, "text": src, "compressed": False})
-    print(f"\n>>> 执行 decompress({restore_ids})，重新进入可见上下文")
+    print(f"\n>>> 执行 restore({restore_ids})，重新进入可见上下文")
 
     again = audit_context({
         "requirements": REQUIREMENTS,
@@ -94,7 +94,7 @@ def main() -> int:
         "baseline": {"points_total": base["points_total"],
                      "points_covered": base["points_covered"]},
     })
-    show("回滚后复审", again, baseline=after)
+    show("恢复后复审", again, baseline=after)
 
     ok = again["verdict"] == "healthy" and again["points_covered"] > after["points_covered"]
     print(f"\n闭环{'成立' if ok else '未成立'}："

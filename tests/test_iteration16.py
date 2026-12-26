@@ -1,6 +1,6 @@
 """迭代 16：FoldGuard —— 压前保护 + 压后回滚，把"该不该压"变成一次裁决。
 
-billion-context 的 compress 由模型驱动：模型说压哪段，代理照做，压缩前没有任何
+压缩代理的 fold 由模型驱动：模型说压哪段，代理照做，压缩前没有任何
 东西拦住"这块一压就丢硬约束"。本迭代补三段：plan（留一测试找不可压块）、
 verify（模拟折叠后视图审计）、decide（allow/protect/rollback/reject）。
 """
@@ -130,8 +130,8 @@ class TestVerifyFold(unittest.TestCase):
         v = verify_fold(REQUIREMENTS, BLOCKS, ["m3", "m4"], LOSSY)
         self.assertIn("m3", v["restore"])
         self.assertIn("m4", v["restore"])
-        self.assertEqual(v["next"]["tool"], "decompress")
-        self.assertEqual(set(v["next"]["blocks"]), {"m3", "m4"})
+        self.assertEqual(v["next"]["action"], "restore")
+        self.assertEqual(set(v["next"]["block_ids"]), {"m3", "m4"})
 
     def test_delta_points_negative(self):
         v = verify_fold(REQUIREMENTS, BLOCKS, ["m3", "m4"], LOSSY)
@@ -144,7 +144,7 @@ class TestVerifyFold(unittest.TestCase):
 
     def test_no_restore_falls_back_to_search(self):
         v = verify_fold(["系统应覆盖市场分析、产品规划、团队配置"], BLOCKS, ["m3"], LOSSY)
-        self.assertEqual(v["next"]["tool"], "decompress")
+        self.assertEqual(v["next"]["action"], "restore")
 
 
 class TestFoldGuardDecide(unittest.TestCase):
@@ -172,7 +172,7 @@ class TestFoldGuardDecide(unittest.TestCase):
         d = g.decide(BLOCKS, ["m3"], LOSSY)
         self.assertEqual(d["decision"], "rollback")
         self.assertIn("m3", d["restore"])
-        self.assertEqual(d["next"]["tool"], "decompress")
+        self.assertEqual(d["next"]["action"], "restore")
 
     def test_stats_accumulate(self):
         g = FoldGuard(REQUIREMENTS)
