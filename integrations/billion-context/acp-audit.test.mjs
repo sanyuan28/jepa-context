@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 
 const mod = await import("./acp-audit.ts");
-const { runAcpAudit, suggestNext, renderAudit, ACP_AUDIT_TOOL_NAME, ACP_AUDIT_TOOL_OPENAI } = mod;
+const { runAcpAudit, runAcpFoldPlan, suggestNext, renderAudit, ACP_AUDIT_TOOL_NAME, ACP_AUDIT_TOOL_OPENAI } = mod;
 
 const ENDPOINT = process.env.JEPA_AUDIT_URL ?? "http://127.0.0.1:8791";
 
@@ -19,6 +19,17 @@ const ARCHIVED = [
   { id: "b1", text: "办公环境补充说明，与主题无关。" },
   { id: "b2", text: "团队配置章节：项目经理一名，实施工程师三名。" },
 ];
+
+const ALL_BLOCKS = [
+  { id: "m1", text: "市场分析：本省制造业信息化渗透率约 34%。" },
+  { id: "m2", text: "产品规划：一期数据接入，二期指标中台。" },
+  { id: "m3", text: "团队配置：项目经理 1 名，实施工程师 5 名。" },
+  { id: "m4", text: "实施计划：总工期 180 天，分四阶段交付。" },
+  { id: "m7", text: "报价说明：含税总价 386 万元。" },
+  { id: "m8", text: "风险预案：关键人离职、数据迁移失败各有应对。" },
+];
+const HARD = ["必须包含市场分析、产品规划、团队配置、实施计划"];
+const LOSSY = "已折叠人员与工期相关讨论：按项目规模安排人力，约半年。";
 
 let passed = 0;
 function check(name, cond, detail = "") {
@@ -92,7 +103,43 @@ check("fail-open: verdict unavailable", down.verdict === "unavailable", down.ver
 check("fail-open: passed stays true", down.passed === true);
 check("fail-open: next null", down.next === null);
 
-// 7. suggestNext 对 healthy 返回 null
+// 7. 压前裁决：m3/m4 是 must 检点的唯一证据 → 不可压
+const plan = await runAcpFoldPlan(
+  { requirements: HARD },
+  ALL_BLOCKS,
+  ["m3", "m4", "m7", "m8"],
+  LOSSY,
+  { endpoint: ENDPOINT },
+);
+check("plan: ok", plan.ok === true);
+check("plan: risk reject", plan.risk === "reject", plan.risk);
+check("plan: protected m3/m4", plan.protected.map((x) => x.block_id).sort().join(",") === "m3,m4");
+check("plan: compressible m7/m8", plan.compressible.sort().join(",") === "m7,m8");
+check("plan: records the points", plan.protected.some((x) => x.points.includes("团队配置")));
+check("plan: tokens_saved > 0", plan.tokens_saved > 0);
+check("plan: advice mentions must", plan.advice.includes("must"));
+
+const safePlan = await runAcpFoldPlan(
+  { requirements: HARD },
+  ALL_BLOCKS,
+  ["m7", "m8"],
+  "已折叠报价与风险讨论。",
+  { endpoint: ENDPOINT },
+);
+check("plan: safe fold allowed", safePlan.risk === "safe" && safePlan.allowed === true, safePlan.risk);
+check("plan: safe has no protected", safePlan.protected.length === 0);
+
+const downPlan = await runAcpFoldPlan(
+  { requirements: HARD },
+  ALL_BLOCKS,
+  ["m7"],
+  "",
+  { endpoint: "http://127.0.0.1:1", timeoutMs: 1500 },
+);
+check("plan: fail-open on unavailable", downPlan.ok === false && downPlan.risk === "unavailable");
+check("plan: fail-open allows fold", downPlan.allowed === true);
+
+// 8. suggestNext 对 healthy 返回 null
 check("suggestNext(healthy) null", suggestNext(healthy) === null);
 check("suggestNext(null) null", suggestNext(null) === null);
 

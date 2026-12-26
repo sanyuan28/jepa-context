@@ -225,10 +225,10 @@ python scripts/verify_integration.py
 宿主已对 `jepa-context` 完成信任与工具发现（`~/.workbuddy-ai/mcp-approvals.json` + `mcp-tool-list.json`）：
 
 - 审批条目 `9c240809…::jepa-context` 的 configHash 与 `mcp.json` 条目按宿主 `computeTrustConfigHash` 算法重算结果一致。
-- 早先宿主缓存的是当时的工具列表；本轮新增 `jepa_context_agent` / `jepa_context_audit` 后本机 `mcp_server.TOOLS` 为 18 个，宿主在新会话重新 `tools/list` 时会拿到完整 18 个（工具描述与本机逐字一致）。
+- 早先宿主缓存的是当时的工具列表；本轮新增 `jepa_context_agent` / `jepa_context_audit` 后本机 `mcp_server.TOOLS` 为 18 个，宿主在新会话重新 `tools/list` 时会拿到完整 19 个（工具描述与本机逐字一致）。
 - 宿主把 `mcp.json` 规范化（路径转 `/`、env 排序），用规范化后的配置重跑 `verify_integration.py` 仍 25/25 通过。
 
-> 运行中的旧会话在启动时已固定工具集，不会热加载新 MCP；新开任务/会话即可直接调用这 18 个工具。
+> 运行中的旧会话在启动时已固定工具集，不会热加载新 MCP；新开任务/会话即可直接调用这 19 个工具。
 
 ## 覆盖审计服务（给上下文压缩代理用）
 
@@ -280,7 +280,38 @@ python examples/acp_audit_loop.py
 # 压缩前 9/9 healthy → 压缩后 7/9 critical → 回滚 2 块 → 9/9 healthy
 ```
 
-billion-context 侧的接入见 `integrations/billion-context/`（TS 工具模块 + 21 项 Node 断言 + 三步接法）。
+### 压前裁决：`FoldGuard`
+
+审计是事后的——压完发现退化再回滚，已经付了一轮往返。`FoldGuard.plan()` 把闸门提前：
+
+```bash
+jepa-ctx fold --action plan --payload req.json     # 也可 verify / decide
+```
+
+对每个候选折叠块做**留一测试**：把它拿掉重算一次覆盖，若某 must 检点从 covered 掉下来，说明这块是它的唯一证据 → 标为不可压。同时把 token 收益与覆盖代价放在同一张表里，给出裁决：
+
+```
+裁决 risk=reject  allowed=False
+不可压 m3（28 tok）：承载 must 检点 ['团队配置']
+不可压 m4（26 tok）：承载 must 检点 ['实施计划']
+可压 ['m7', 'm8']
+decide → protect：先保护（从折叠范围剔除）再压
+```
+
+四种裁决：`allow`（压，不丢检点）/ `protect`（剔除受保护块后再压）/ `rollback`（压完退化，按 restore 回滚）/ `reject`（全部候选都受保护）。
+
+实测对比（`examples/acp_fold_loop.py`，同一份上下文、同一组候选）：
+
+| | 无闸门 | 有闸门 |
+|---|---|---|
+| 过程 | 压 4 块 → 审计 critical → 回滚 2 块 → 重压 | 裁决 → 只压 2 块 |
+| 往返 | 3 轮 | 2 轮 |
+| 覆盖 | 中途丢 2 个检点 | 全程 9/9 |
+| token | 省 73 | 省 19 |
+
+省掉的不是 token，是整轮往返。
+
+billion-context 侧的接入见 `integrations/billion-context/`：`apply.mjs` 在 **0.1.219 真实源码**上打 15 处补丁（工具面 6 数组 + 2 个 Set + 提示词 + 3 处分派），锚点校验 + 幂等 + 语法检查；协议层 32 项 Node 断言打真实服务。
 
 ## 与 WorkBuddy 内置上下文管理的关系
 
@@ -395,7 +426,7 @@ WorkBuddy 自带的是**容量/持久化**视角：右下角灰圈按 token 显�
 python -m unittest discover -s tests -v
 ```
 
-157 项测试：核心库 7 + MCP 11 + WorkBuddy 适配与 token 9 + 迭代 4 十项 + 迭代 5 十二项 + 迭代 6 十八项 + 迭代 7 十四项 + 迭代 8 十二项 + 迭代 9 十项 + 迭代 10 六项 + 迭代 11 五项 + 迭代 12 六项 + 迭代 13 五项 + 迭代 14 八项 + 迭代 15 二十四项（审计服务判定/回滚定位/HTTP 契约/并发/枚举量词清洗/CLI）。覆盖要求拆点枚举/数值/分句、罚则过滤、逐点举证与聚合、审阅逐点建议、detailed 开关、LLM 适配器请求格式/重试/env 解析/原生工具调用、AgentLoop 端到端直驱与批量执行、AutoGuard 健康放行/坍缩干预/无损投影/长任务桥接、知识库缓存失效与文档解析、增量诊断、持久化/检查点、要求台账与覆盖、文档结构与预算、章节打包隔离、可逆摘要、事实归一与冲突、知识库分块检索折叠、审阅闸门、大集合性能与语义缓存、长任务 CLI、MCP 长任务全链路。
+190 项测试：核心库 7 + MCP 11 + WorkBuddy 适配与 token 9 + 迭代 4 十项 + 迭代 5 十二项 + 迭代 6 十八项 + 迭代 7 十四项 + 迭代 8 十二项 + 迭代 9 十项 + 迭代 10 六项 + 迭代 11 五项 + 迭代 12 六项 + 迭代 13 五项 + 迭代 14 八项 + 迭代 15 二十四项（审计服务判定/回滚定位/HTTP 契约/并发/枚举量词清洗/CLI）+ 迭代 16 三十三项（压前留一测试/风险分级/收益代价/四种裁决/HTTP /plan /verify/MCP/CLI）。覆盖要求拆点枚举/数值/分句、罚则过滤、逐点举证与聚合、审阅逐点建议、detailed 开关、LLM 适配器请求格式/重试/env 解析/原生工具调用、AgentLoop 端到端直驱与批量执行、AutoGuard 健康放行/坍缩干预/无损投影/长任务桥接、知识库缓存失效与文档解析、增量诊断、持久化/检查点、要求台账与覆盖、文档结构与预算、章节打包隔离、可逆摘要、事实归一与冲突、知识库分块检索折叠、审阅闸门、大集合性能与语义缓存、长任务 CLI、MCP 长任务全链路。
 
 ## 实现细节
 

@@ -36,6 +36,7 @@ from .longtask import LongTaskContext
 from .autoguard import AutoGuard, AgentLoop, LoopStep, default_parse_tool_call
 from .llm_client import OpenAICompatLLM, env_llm, scripted_llm, LLMError
 from .audit_api import audit_context, AuditServer, serve
+from .foldguard import FoldGuard, FoldPlan, ProtectedBlock, plan_fold, verify_fold
 
 __all__ = [
     "JepaContextManager",
@@ -94,6 +95,11 @@ __all__ = [
     "audit_context",
     "AuditServer",
     "serve",
+    "FoldGuard",
+    "FoldPlan",
+    "ProtectedBlock",
+    "plan_fold",
+    "verify_fold",
 ]
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"

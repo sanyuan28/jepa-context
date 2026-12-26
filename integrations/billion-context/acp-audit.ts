@@ -265,3 +265,99 @@ function unavailable(reason: string): AcpAuditResult {
     next: null,
   };
 }
+
+// ---------------------------------------------------------------------- //
+// 压前裁决：POST /plan
+// ---------------------------------------------------------------------- //
+export type AcpFoldPlan = {
+  ok: boolean;
+  risk: "safe" | "risky" | "reject" | "unavailable" | string;
+  allowed: boolean;
+  protected: Array<{ block_id: string; tokens: number; points: string[]; reason: string }>;
+  compressible: string[];
+  at_risk_points: string[];
+  tokens_before: number;
+  tokens_saved: number;
+  tokens_after: number;
+  points_total: number;
+  points_covered: number;
+  advice: string;
+  elapsed_ms?: number;
+};
+
+/**
+ * 压前裁决：这些块里哪些一压就丢 must 检点（不可压），能省多少 token。
+ *
+ * 与 runAcpAudit 的分工：audit 回答"现在对不对"，plan 回答"这样压行不行"。
+ * plan 是**事前**拦截——省掉的不是 token，是"压缩-审计-回滚-重压"整轮往返。
+ */
+export async function runAcpFoldPlan(
+  args: AcpAuditArgs,
+  blocks: AcpBlock[],
+  foldIds: string[],
+  summaryText = "",
+  opts: AcpAuditOptions = {},
+): Promise<AcpFoldPlan> {
+  const endpoint = opts.endpoint ?? process.env.JEPA_AUDIT_URL ?? DEFAULT_ENDPOINT;
+  const doFetch = opts.fetchImpl ?? fetch;
+  const payload = {
+    requirements: Array.isArray(args?.requirements) ? args.requirements : [],
+    blocks: (blocks ?? []).map((b) => ({ id: String(b.id), text: String(b.text ?? "") })),
+    fold_ids: foldIds,
+    summary_text: summaryText,
+    threshold: typeof args?.threshold === "number" ? args.threshold : 0.8,
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  try {
+    const res = await doFetch(planUrl(endpoint), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const body = (await res.json()) as AcpFoldPlan & { error?: string };
+    if (!res.ok || body.ok === false) {
+      return {
+        ok: false,
+        risk: "unavailable",
+        allowed: true,
+        protected: [],
+        compressible: foldIds,
+        at_risk_points: [],
+        tokens_before: 0,
+        tokens_saved: 0,
+        tokens_after: 0,
+        points_total: 0,
+        points_covered: 0,
+        advice: `裁决服务不可达（${String(body.error ?? res.status)}）：按未裁决放行，保守折叠。`,
+      };
+    }
+    return { ...body, ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      risk: "unavailable",
+      allowed: true,
+      protected: [],
+      compressible: foldIds,
+      at_risk_points: [],
+      tokens_before: 0,
+      tokens_saved: 0,
+      tokens_after: 0,
+      points_total: 0,
+      points_covered: 0,
+      advice: `裁决服务不可达（${msg}）：按未裁决放行，保守折叠。`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function planUrl(endpoint: string): string {
+  const base = endpoint.replace(/\/+$/, "");
+  if (base.endsWith("/audit")) return base.slice(0, -"/audit".length) + "/plan";
+  return `${base}/plan`;
+}

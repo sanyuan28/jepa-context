@@ -132,7 +132,7 @@ def main() -> int:
         # 3. tools/list
         tl = client.rpc("tools/list")
         names = [t["name"] for t in tl["result"]["tools"]]
-        check("tools/list", len(names) == 18, f"{len(names)} 个: {names}")
+        check("tools/list", len(names) == 19, f"{len(names)} 个: {names}")
 
         # 4. 有状态会话流
         p, err, dt = client.tool("jepa_context_reset", {"session_id": "live"})

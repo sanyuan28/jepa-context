@@ -10,6 +10,8 @@ billion-context 一类的"传输层压缩代理"把上下文管理当成 token �
 本模块把"压缩前后覆盖是否退化"变成一次 HTTP 调用：
 
     POST /audit   压缩前后各调一次，拿到检点级覆盖、缺口与回滚建议
+    POST /plan    压前裁决：哪些块一压就丢 must 检点（不可压），能省多少 token
+    POST /verify  压后复核：模拟折叠后的视图，退化则给出该回滚哪几块
     GET  /health  健康检查
 
 设计约束
@@ -292,9 +294,46 @@ def audit_context(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------- #
 # HTTP 层
 # ---------------------------------------------------------------------- #
+def _fold_call(kind: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """把 /plan、/verify 请求转给 foldguard（延迟导入，避免模块环）。"""
+    from .foldguard import plan_fold, verify_fold
+
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    requirements = payload.get("requirements")
+    if requirements in (None, "", []):
+        raise ValueError("requirements 不能为空：至少给一条要求")
+    blocks = payload.get("blocks")
+    if blocks in (None, [], ""):
+        raise ValueError("blocks 不能为空：至少给一个上下文块")
+    fold_ids = payload.get("fold_ids")
+    if not isinstance(fold_ids, (list, tuple)) or not fold_ids:
+        raise ValueError("fold_ids 不能为空：至少给一个要折叠的块 id")
+
+    common = {
+        "summary_text": str(payload.get("summary_text") or ""),
+        "threshold": float(payload.get("threshold", 0.8)),
+        "semantic": bool(payload.get("semantic", False)),
+        "d": int(payload.get("d") or 64),
+    }
+    started = time.perf_counter()
+    if kind == "plan":
+        out = plan_fold(requirements, blocks, list(fold_ids), **common).as_dict()
+    else:
+        out = verify_fold(requirements, blocks, list(fold_ids), **common)
+    out["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
+    return out
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = f"{SERVICE}"
     protocol_version = "HTTP/1.1"
+
+    _PATHS = {
+        "/audit": "audit", "/__audit/audit": "audit",
+        "/plan": "plan", "/__audit/plan": "plan",
+        "/verify": "verify", "/__audit/verify": "verify",
+    }
 
     def _send(self, code: int, obj: Dict[str, Any]) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -313,7 +352,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
-        if path not in ("/audit", "/__audit/audit"):
+        kind = self._PATHS.get(path)
+        if kind is None:
             self._send(404, {"ok": False, "error": f"未知路径 {path}"})
             return
         try:
@@ -334,7 +374,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, {"ok": False, "error": f"JSON 解析失败：{exc}"})
             return
         try:
-            result = audit_context(payload)
+            if kind == "audit":
+                result = audit_context(payload)
+            else:
+                result = _fold_call(kind, payload)
         except ValueError as exc:
             self._send(400, {"ok": False, "error": str(exc)})
             return
@@ -397,7 +440,7 @@ class AuditServer:
 def serve(host: str = "127.0.0.1", port: int = 8791, verbose: bool = False) -> None:
     """前台阻塞运行（CLI 用）。"""
     srv = AuditServer(host=host, port=port, verbose=verbose)
-    print(f"[{SERVICE}] listening on {srv.base_url}  (POST /audit, GET /health)")
+    print(f"[{SERVICE}] listening on {srv.base_url}  (POST /audit /plan /verify, GET /health)")
     try:
         srv.httpd.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:

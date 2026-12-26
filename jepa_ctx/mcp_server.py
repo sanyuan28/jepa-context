@@ -465,6 +465,50 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["requirements", "items"],
         },
     },
+    {
+        "name": "jepa_context_fold",
+        "description": (
+            "压缩闸门（给压缩代理用）：action=plan 做压前裁决——留一测试找出"
+            "「承载 must 检点唯一证据」的块标为不可压，并把 token 收益与覆盖代价同表；"
+            "action=verify 做压后复核——模拟折叠后的视图审计并给出回滚集；"
+            "action=decide 一次拿到最终建议 allow/protect/rollback/reject。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["plan", "verify", "decide"]},
+                "requirements": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "要求列表；也可传整段要求文本自动切分",
+                },
+                "blocks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "text": {"type": "string"},
+                        },
+                        "required": ["id", "text"],
+                    },
+                    "description": "完整上下文块（含将要被折叠的块）",
+                },
+                "fold_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "计划折叠的块 id 列表",
+                },
+                "summary_text": {
+                    "type": "string",
+                    "description": "折叠后摘要文本（verify/decide 用；plan 只用于算收益）",
+                },
+                "threshold": {"type": "number", "default": 0.8},
+                "semantic": {"type": "boolean", "default": False},
+            },
+            "required": ["action", "requirements", "blocks", "fold_ids"],
+        },
+    },
 ]
 
 
@@ -732,6 +776,25 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 "semantic": bool(args.get("semantic", False)),
                 "baseline": args.get("baseline"),
             }))
+
+        if name == "jepa_context_fold":
+            from .foldguard import FoldGuard
+            action = args.get("action", "plan")
+            guard = FoldGuard(
+                args.get("requirements"),
+                threshold=float(args.get("threshold", 0.8)),
+                semantic=bool(args.get("semantic", False)),
+            )
+            blocks = args.get("blocks")
+            fold_ids = args.get("fold_ids")
+            summary = str(args.get("summary_text") or "")
+            if action == "plan":
+                return _tool_result(guard.plan(blocks, fold_ids, summary).as_dict())
+            if action == "verify":
+                return _tool_result(guard.verify(blocks, fold_ids, summary))
+            if action == "decide":
+                return _tool_result(guard.decide(blocks, fold_ids, summary))
+            return _tool_result({"error": f"unknown action: {action}"}, is_error=True)
 
         return _tool_result({"error": f"unknown tool: {name}"}, is_error=True)
     except Exception as exc:  # noqa: BLE001

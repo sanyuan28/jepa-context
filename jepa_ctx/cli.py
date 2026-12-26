@@ -113,6 +113,10 @@ def build_parser() -> argparse.ArgumentParser:
     ao = sub.add_parser("audit", help="一次性覆盖审计：读 JSON 请求体，输出检点级覆盖与回滚建议")
     ao.add_argument("--payload", default=None, help="JSON 请求体文件；不填则从 stdin 读")
 
+    fo = sub.add_parser("fold", help="压缩闸门：压前裁决(plan) / 压后复核(verify) / 一站式(decide)")
+    fo.add_argument("--action", choices=["plan", "verify", "decide"], default="plan")
+    fo.add_argument("--payload", default=None, help="JSON 请求体文件；不填则从 stdin 读")
+
     demo = sub.add_parser("demo", help="运行内置坍缩演示")
     demo.add_argument("--json", action="store_true")
     return ap
@@ -129,6 +133,38 @@ def main(argv=None) -> int:
     if args.cmd == "audit-serve":
         from .audit_api import serve as serve_audit
         serve_audit(host=args.host, port=args.port, verbose=args.verbose)
+        return 0
+
+    if args.cmd == "fold":
+        from .foldguard import FoldGuard
+        if args.payload:
+            raw = Path(args.payload).read_text(encoding="utf-8")
+        else:
+            raw = sys.stdin.read()
+        try:
+            payload = json.loads(raw)
+        except (ValueError, TypeError):
+            print("请求体不是合法 JSON", file=sys.stderr)
+            return 1
+        try:
+            guard = FoldGuard(
+                payload.get("requirements"),
+                threshold=float(payload.get("threshold", 0.8)),
+                semantic=bool(payload.get("semantic", False)),
+            )
+            if args.action == "plan":
+                out = guard.plan(payload.get("blocks"), payload.get("fold_ids"),
+                                 str(payload.get("summary_text") or "")).as_dict()
+            elif args.action == "verify":
+                out = guard.verify(payload.get("blocks"), payload.get("fold_ids"),
+                                   str(payload.get("summary_text") or ""))
+            else:
+                out = guard.decide(payload.get("blocks"), payload.get("fold_ids"),
+                                   str(payload.get("summary_text") or ""))
+        except ValueError as exc:
+            print(f"裁决失败：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, **out}, ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "audit":
